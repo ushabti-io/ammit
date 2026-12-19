@@ -1,0 +1,23 @@
+# Copy to ~/.config/ammit/watch.toml and edit.
+# The model endpoint comes from the launchd job's or systemd unit's environment (REVIEW_BASE_URL, REVIEW_MODEL, REVIEW_LABEL).
+# The API key is read at run time by api_key_cmd and is never written to a file.
+
+[watch]
+post = false                 # start with dry runs; reports land in each repo's .ammit/
+authors = ["your-github-login"]
+drafts = false
+max_lines_day = 1500         # bigger PRs wait for the night window
+night = "00:00-07:00"
+max_load = 0.0               # e.g. 12.0 to skip rounds while the machine is busy; 0 = off
+review_timeout = 3600
+api_key_cmd = ["security", "find-generic-password", "-s", "ammit", "-w"]   # macOS Keychain
+# api_key_cmd = ["secret-tool", "lookup", "service", "ammit"]              # Linux (libsecret)
+# api_key_cmd = []                                                               # local server with no key
+extra_args = []
+
+[[repo]]
+path = "~/git/example/repo-one"
+
+[[repo]]
+path = "~/git/example/repo-two"
+post = false                 # any [watch] key but api_key_cmd and max_load can be overridden per repo

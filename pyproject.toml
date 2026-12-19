@@ -1,0 +1,25 @@
+[project]
+name = "ammit"
+version = "0.1.0"
+description = "Tiered pull request review with local models, and an eval harness to pick the model"
+readme = "README.md"
+license = "Apache-2.0"
+keywords = ["code-review", "llm", "local-llm", "github", "pull-request"]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+ammit = "local_review:main"
+
+[project.optional-dependencies]
+labels = ["openpyxl"]
+
+[project.urls]
+Repository = "https://github.com/ushabti-io/ammit"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["local_review", "review_prompts", "docs_checks", "watch", "eval_harness", "labels"]
