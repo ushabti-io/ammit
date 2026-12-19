@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.ammit.watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BIN__</string>
+    <string>watch</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+    <key>REVIEW_BASE_URL</key>
+    <string>__BASE_URL__</string>
+    <key>REVIEW_MODEL</key>
+    <string>__MODEL__</string>
+    <key>REVIEW_LABEL</key>
+    <string>__LABEL__</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__LOGDIR__/watch.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOGDIR__/watch.log</string>
+</dict>
+</plist>

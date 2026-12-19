@@ -1,0 +1,13 @@
+# Copy to ~/.config/systemd/user/ and edit the Environment lines. See the README, "Linux (systemd)".
+[Unit]
+Description=ammit watch: review new PR heads with a local model
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ammit watch
+Environment=REVIEW_BASE_URL=http://localhost:8080/v1
+Environment=REVIEW_MODEL=REPLACE-with-your-model-id
+Environment=REVIEW_LABEL=REPLACE-with-a-name-for-the-review-footer
+Nice=10
+IOSchedulingClass=idle

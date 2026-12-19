@@ -1,0 +1,8 @@
+[
+  {"name": "model-a", "label": "Model A (shown in the summary)",
+   "base_url": "http://localhost:8080/v1", "api_key_env": "REVIEW_API_KEY",
+   "model": "REPLACE-with-the-id-your-server-lists-at-/v1/models", "passes": "multi", "verify": true, "max_tokens": 32768},
+  {"name": "model-b", "label": "Model B",
+   "base_url": "http://localhost:8080/v1", "api_key_env": "REVIEW_API_KEY",
+   "model": "REPLACE-with-another-id", "passes": "multi", "verify": true, "max_tokens": 32768}
+]

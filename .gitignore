@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+build/
+dist/
+.ammit/
+.DS_Store
+
+# Your own answer keys, labels, model lists and results hold your PR comments and code. Keep them out of git.
+cases.json
+*-cases.json
+labels*.xlsx
+models.json
+eval-results/
+runs.jsonl
