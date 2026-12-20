@@ -10,3 +10,8 @@
   `~/.local/share/ammit/runs.jsonl`, per-repo settings `.ammit.toml`, PR labels `ammit:t1`..`ammit:t3` and
   `ammit:skip`, the Keychain service `ammit`, and the env vars `AMMIT_*`. Reviews already posted by local-review are
   still recognised, so a commit is not reviewed twice.
+- Watcher and reviewer hardening from local reviews of this code: linters run without credential-like variables
+  in their environment; `post` and `drafts` must be real booleans; `api_key_cmd` must be a list and the night
+  window cannot start and end at the same time; review checkouts are cleaned up on interrupt and after a kill,
+  with timeouts and checked exit codes; state is pruned only from a complete PR listing and never in a dry run;
+  a non-HTTP answer on the endpoint port counts as down; `--expect-sha` is documented.

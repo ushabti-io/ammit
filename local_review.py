@@ -106,12 +106,16 @@ def worktree(repo: str | Path, sha: str):
     # `ammit watch` sets AMMIT_TAG so it can find and remove only its own checkout after a kill.
     tag = re.sub(r"[^\w.-]", "", os.environ.get("AMMIT_TAG", ""))
     tmp = tempfile.mkdtemp(prefix=f"ammit-{tag + '-' if tag else ''}")
-    run(["git", "worktree", "add", "--detach", tmp, sha], cwd=repo)
     try:
+        run(["git", "worktree", "add", "--detach", tmp, sha], cwd=repo)
         yield Path(tmp)
-    finally:
-        run(["git", "worktree", "remove", "--force", tmp], cwd=repo, check=False)
-        shutil.rmtree(tmp, ignore_errors=True)
+    finally:  # SIGTERM waits until the checkout is gone, so cleanup is never cut short
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            run(["git", "worktree", "remove", "--force", tmp], cwd=repo, check=False)
+            shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
 
 
 # ----------------------------------------------------------------------------- diff
@@ -205,6 +209,15 @@ def numbered_context(root: Path, changed: dict[str, dict[str, set[int]]], budget
     return "\n\n".join(chunks) or "(no readable changed files)"
 
 
+# Substrings, so OPENAI_APIKEY and MYSQL_PWD match too; *_URL and *_DSN often carry a password.
+SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSW|.+_PWD$|CREDENTIAL|_PAT$|_DSN$|_URL$|^(AWS|GH|GITHUB|OP)_", re.I)
+
+
+def linter_env() -> dict[str, str]:
+    """The environment without anything that looks like a credential: linters run code from the PR."""
+    return {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
+
+
 def run_linters(root: Path, changed: list[str], clippy: bool) -> str:
     present = [p for p in changed if (root / p).is_file()]
     by_ext = lambda *exts: [p for p in present if p.endswith(exts)]
@@ -215,7 +228,7 @@ def run_linters(root: Path, changed: list[str], clippy: bool) -> str:
             return
         try:
             # Linters run code from the PR (eslint from its node_modules, cargo build scripts): no endpoint key.
-            env = {k: v for k, v in os.environ.items() if k != "REVIEW_API_KEY"}
+            env = linter_env()
             p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, env=env)
             text = (p.stdout + p.stderr).strip()
             if text:

@@ -23,6 +23,15 @@ class Incomplete(unittest.TestCase):
 
 
 class Linters(unittest.TestCase):
+    def test_linter_env_drops_credentials_and_keeps_the_rest(self):
+        import os
+        from unittest import mock
+        env = {"PATH": "/bin", "HOME": "/h", "GH_TOKEN": "t", "GITHUB_TOKEN": "t", "AWS_PROFILE": "p",
+               "OPENAI_API_KEY": "k", "MY_SECRET": "s", "REVIEW_API_KEY": "k", "CARGO_HOME": "/c",
+               "OPENAI_APIKEY": "k", "MYSQL_PWD": "p", "DATABASE_URL": "postgres://u:p@h", "PWD": "/w"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(L.linter_env(), {"PATH": "/bin", "HOME": "/h", "CARGO_HOME": "/c", "PWD": "/w"})
+
     def test_linters_do_not_see_the_endpoint_key(self):
         import os
         import tempfile

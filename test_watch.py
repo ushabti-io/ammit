@@ -137,7 +137,11 @@ class Config(unittest.TestCase):
                                ('[watch]\nauthors = ["me"]\nnight = "1-2-3"\n[[repo]]\npath = "~/a"\n', "night"),
                                ('[watch]\nauthors = ["me"]\nreview_timeout = "x"\n[[repo]]\npath = "~/a"\n',
                                 "review_timeout"),
-                               ('[watch]\nauthors = ["me"]\n[repo]\npath = "~/a"\n', "two brackets")):
+                               ('[watch]\nauthors = ["me"]\n[repo]\npath = "~/a"\n', "two brackets"),
+                               ('[watch]\nauthors = ["me"]\npost = "false"\n[[repo]]\npath = "~/a"\n', "`post`"),
+                               ('[watch]\nauthors = ["me"]\nnight = "07:00-07:00"\n[[repo]]\npath = "~/a"\n', "night"),
+                               ('[watch]\nauthors = ["me"]\napi_key_cmd = "security"\n[[repo]]\npath = "~/a"\n',
+                                "api_key_cmd")):
                 f.write_text(body)
                 with self.assertRaises(SystemExit) as cm:
                     W.load_config(f)
