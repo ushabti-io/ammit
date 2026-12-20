@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- README header and brand images in `docs/brand/` (header, social preview, avatar), from the Ushabti brand kit.
 - First public release, moved from a private repo: tiered `ammit dev` and `pr`, docs checks that need no
   model, `ammit watch` with launchd and systemd jobs, and the `ammit eval` harness with `labels.py`.
 - Renamed from local-review. The command is `ammit` (`ammit dev`, `ammit pr`, `ammit watch`, `ammit eval`).
