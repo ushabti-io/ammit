@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -85,6 +86,9 @@ def load_config(path: Path) -> dict:
     ml = base.get("max_load")
     if isinstance(ml, bool) or not isinstance(ml, (int, float)) or ml < 0:
         sys.exit(f"{path}: `max_load` must be a number, 0 or more (0 turns it off)")
+    akc = base.get("api_key_cmd")
+    if not isinstance(akc, list) or not all(isinstance(a, str) and a for a in akc):
+        sys.exit(f"{path}: `api_key_cmd` must be a list of strings, for example [\"security\", ...]")
     repos = []
     for r in raw.get("repo", []):
         if not isinstance(r, dict) or not isinstance(r.get("path"), str):
@@ -105,6 +109,9 @@ def check_repo(path: Path, rc: dict) -> None:
     # scripts), so the PR author is trusted with code execution on this machine. There is no "anyone".
     if not isinstance(authors, list) or not authors or not all(isinstance(a, str) and a for a in authors):
         sys.exit(f"{where}: `authors` must list the GitHub logins whose PRs may be reviewed (it runs their code)")
+    for k in ("post", "drafts"):  # post = "false" is a truthy string: refuse it rather than start posting
+        if not isinstance(rc.get(k), bool):
+            sys.exit(f"{where}: `{k}` must be true or false, without quotes")
     for k in ("review_timeout", "max_lines_day"):
         if isinstance(rc.get(k), bool) or not isinstance(rc.get(k), int) or rc[k] <= 0:
             sys.exit(f"{where}: `{k}` must be a positive whole number")
@@ -114,6 +121,8 @@ def check_repo(path: Path, rc: dict) -> None:
         if not isinstance(rc.get("night", ""), str):
             raise TypeError("night")
         in_window(rc.get("night", ""), dt.time(0))
+        if rc.get("night") and len({s.strip() for s in rc["night"].split("-")}) == 1:
+            raise ValueError("start equals end")  # would mean "never"; use "" for no window
     except (ValueError, TypeError):
         sys.exit(f"{where}: `night` must look like \"00:00-07:00\"")
 
@@ -217,13 +226,14 @@ def endpoint_up(base_url: str, api_key: str, timeout: int = 10) -> bool:
                                      headers={"Authorization": f"Bearer {api_key}"})
         # No redirects: urllib would carry the Authorization header to wherever a 3xx points.
         with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as r:
-            return r.status == 200
+            return 200 <= r.status < 300
     except urllib.error.HTTPError as e:
         if 400 <= e.code < 500:
             raise EndpointRefused(f"GET /models answered {e.code}: check the key may list models and the URL "
                                   "ends in /v1") from None
         return False
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, OSError):
+        # HTTPException: something answers on the port but does not speak HTTP (wrong port, TLS-only)
         return False
     except ValueError:  # a malformed URL, or a key with a newline in it (never echoed)
         raise EndpointRefused("REVIEW_BASE_URL or the API key is malformed") from None
@@ -259,14 +269,20 @@ def gh_json(args: list[str], cwd: Path):
     return json.loads(p.stdout or "null")
 
 
-def open_prs(repo: Path) -> list[dict]:
-    prs = []
-    for page in range(1, 11):
+MAX_PR_PAGES = 10
+
+
+def open_prs(repo: Path) -> tuple[list[dict], bool]:
+    """Open PRs, and whether that is all of them (False when the page cap cut the listing short)."""
+    prs: list[dict] = []
+    for page in range(1, MAX_PR_PAGES + 1):
         got = gh_json(["api", f"repos/{{owner}}/{{repo}}/pulls?state=open&per_page=100&page={page}"], repo)
-        prs += got or []
-        if len(got or []) < 100:
-            break
-    return prs
+        if not isinstance(got, list):
+            raise RuntimeError("gh api pulls did not return a list")
+        prs += got
+        if len(got) < 100:
+            return prs, True
+    return prs, False
 
 
 def pr_size(repo: Path, number: int) -> int:
@@ -296,7 +312,8 @@ def pending(repo_cfg: dict, prs: list[dict], state: dict, now: dt.datetime, size
     done = state.get(key, {})
     authors = {a.lower() for a in repo_cfg.get("authors") or []}
     out = []
-    for pr in sorted(prs, key=lambda p: p["number"]):
+    prs = [p for p in prs if isinstance(p, dict)]
+    for pr in sorted(prs, key=lambda p: p["number"] if isinstance(p.get("number"), int) else 0):
         n, sha = pr.get("number"), (pr.get("head") or {}).get("sha")
         if not isinstance(n, int) or not sha:  # e.g. a fork PR whose head repository was deleted
             skip(f"#{n} has no head commit")
@@ -360,6 +377,7 @@ def review(repo_cfg: dict, number: int, key: str, sha: str = "") -> tuple[bool, 
         return False, f"timed out after {repo_cfg['review_timeout']}s"
     except BaseException:  # SIGTERM or Ctrl-C on the watcher: stop the reviewer before the round lock is released
         stop_group(p)
+        reap_worktrees(repo_cfg["path"], tag)
         raise
     tail = "\n".join(l for l in err.splitlines() if l.startswith("[review]"))[-1500:]
     if tail:
@@ -374,12 +392,27 @@ def review(repo_cfg: dict, number: int, key: str, sha: str = "") -> tuple[bool, 
 def reap_worktrees(repo: Path, tag: str) -> None:
     """Remove the checkout of the review tagged `tag` in `repo`. local_review.py's own cleanup runs on SIGTERM,
     not SIGKILL. Only that review's checkout goes: a manual `ammit pr` in the same repo is left alone."""
-    p = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True, text=True)
-    for line in p.stdout.splitlines():
-        path = line[len("worktree "):] if line.startswith("worktree ") else ""
-        if tag and Path(path).name.startswith(f"ammit-{tag}-"):
-            subprocess.run(["git", "worktree", "remove", "--force", path], cwd=repo, capture_output=True)
-            log(f"{repo.name}: removed leftover review checkout {path}")
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})  # a second SIGTERM waits for this
+    try:
+        p = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True, text=True,
+                           timeout=60)
+        if p.returncode != 0:
+            log(f"{repo.name}: git worktree list failed (exit {p.returncode}); review checkout not cleaned up")
+            return
+        for line in p.stdout.splitlines():
+            path = line[len("worktree "):] if line.startswith("worktree ") else ""
+            if tag and Path(path).name.startswith(f"ammit-{tag}-"):
+                r = subprocess.run(["git", "worktree", "remove", "--force", path], cwd=repo, capture_output=True,
+                                   timeout=60)
+                if r.returncode == 0:
+                    log(f"{repo.name}: removed leftover review checkout {path}")
+                else:
+                    log(f"{repo.name}: could not remove review checkout {path} (exit {r.returncode})")
+        subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:  # never hold the round lock on a stuck git
+        log(f"{repo.name}: could not clean up review checkouts: {type(e).__name__}")
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
 
 
 def stop_group(p: subprocess.Popen, grace: float = 15.0) -> None:
@@ -441,6 +474,7 @@ def run_round(conf: dict, dry: bool = False) -> int:
             return 2
         now = dt.datetime.now()
         reviewed = 0
+        pruned = False
         for rc in conf["repos"]:
             if not (rc["path"] / ".git").exists():
                 log(f"{rc['path']}: not a git checkout; skipping")
@@ -454,11 +488,15 @@ def run_round(conf: dict, dry: bool = False) -> int:
                 return sizes[n]
 
             try:
-                prs = open_prs(rc["path"])
-                open_numbers = {str(p.get("number")) for p in prs}
-                known = state.get(str(rc["path"]), {})
-                for gone in set(known) - open_numbers:  # closed or merged: keep the state file small
-                    del known[gone]
+                prs, complete = open_prs(rc["path"])
+                # Prune closed or merged PRs only from a full, non-empty listing, and never in a dry run:
+                # dropping the record of a reviewed head means reviewing it again.
+                if complete and prs and not dry:
+                    open_numbers = {str(p.get("number")) for p in prs if isinstance(p, dict)}
+                    known = state.get(str(rc["path"]), {})
+                    for gone in set(known) - open_numbers:
+                        del known[gone]
+                        pruned = True
                 work = pending(rc, prs, state, now, size=size, skipped=skipped)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
                     subprocess.SubprocessError) as e:
@@ -470,9 +508,15 @@ def run_round(conf: dict, dry: bool = False) -> int:
             for pr, wait in work:
                 try:
                     reviewed += review_one(rc, pr, wait, dry, key, state, state_path, size)
-                except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as e:
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
+                        subprocess.SubprocessError) as e:
                     # One bad PR (checkout gone, gh failing, full disk) must not stop the other PRs and repos.
                     log(f"{rc['path'].name}#{pr.get('number')}: {type(e).__name__}: {e}")
+        if pruned:
+            try:
+                save_state(state_path, state)
+            except OSError as e:
+                log(f"could not save {state_path}: {e}")
         log(f"round finished: {reviewed} review(s)")
         return 0
 

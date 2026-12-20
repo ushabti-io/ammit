@@ -43,14 +43,15 @@ if [[ ! -f "$HOME/.config/ammit/watch.toml" ]]; then
 fi
 
 for value in "$bin" "$base_url" "$model" "$review_label" "$HOME"; do
-  if [[ "$value" == *[\<\>\&]* ]]; then
-    echo "values written into the plist cannot contain <, > or &: $value" >&2
+  if [[ "$value" == *[\<\>\&]* || "$value" == *$'\n'* ]]; then
+    echo "values written into the plist cannot contain <, >, & or a newline: $value" >&2
     exit 2
   fi
 done
 esc() { printf '%s' "$1" | sed -e 's/[|\\&]/\\&/g'; }  # escape for the sed replacement below
 mkdir -p "$logdir" "$(dirname "$plist")"
 path_value="$(dirname "$bin"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+trap 'rm -f "$plist.new"' EXIT  # never leave a half-rendered file in LaunchAgents
 sed -e "s|__BIN__|$(esc "$bin")|" \
     -e "s|__PATH__|$(esc "$path_value")|" \
     -e "s|__BASE_URL__|$(esc "$base_url")|" \

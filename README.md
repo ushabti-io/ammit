@@ -85,7 +85,8 @@ Findings on lines inside the diff become inline comments; the rest go in the rev
 A hidden marker with the commit SHA prevents double-posting the same commit (`--force` overrides).
 
 Useful knobs: `--passes general,security`, `--no-verify`, `--min-severity medium`,
-`--min-confidence 0.6`, `--max-tokens`, `--max-context-chars`, `--no-lint`.
+`--min-confidence 0.6`, `--max-tokens`, `--max-context-chars`, `--no-lint`. `--expect-sha SHA` reviews only if
+the PR head is still that commit and otherwise exits 4; `ammit watch` passes it so a head that moved is not reviewed.
 
 ## Tiered reviews (`--tier`)
 
