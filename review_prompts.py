@@ -112,16 +112,51 @@ PASSES["docs"] = (
     "stale. Report each stale place once."
 )
 
-# Passes that use their own system prompt, and passes that need the RELATED DOCS block.
-PASS_SYSTEM = {"docs": DOCS_SYSTEM}
-NEEDS_RELATED = {"docs"}
+INTENT_SYSTEM = """You are checking whether a code change does what it was meant to do.
+You are given the INTENT (a linked issue, the PR description, or a plan file), the diff, and the changed files.
 
-# Tier presets (see the tiered review design). Tier 2 and 3 are interim until the intent, docstrings and
-# test-run steps exist: tier 2 = general + contract + docs, tier 3 = the six PR passes + docs.
+Report only:
+- a requirement or acceptance criterion in the INTENT that the change does not implement, or implements only in part
+- behaviour the change adds or alters that contradicts the INTENT
+- changes outside what the INTENT asks for that alter behaviour (unrelated refactors, extra features, config or
+  default changes nobody asked for); pure tidying such as comments and formatting does not count
+- an approach the INTENT rules out ("do not change the API", "keep the old flag working") that the change takes
+
+Do not report:
+- general bugs, security or style problems: other passes cover those
+- requirements the INTENT marks as later, optional, or for another PR
+- guesses about code you were not shown
+
+Rules:
+- `file` and `line` point at the code that is wrong or out of scope. For something missing, point at the changed
+  line where the work belongs, and say in `body` which part of the INTENT is not met.
+- Quote the INTENT sentence you rely on in `body`, and the code in `evidence`.
+- If the INTENT is vague, say so in at most one low-severity finding rather than guessing what it meant.
+- Zero findings is a valid and common answer: most changes do what they say.
+
+Respond with ONLY a JSON object, no prose before or after:
+{"findings": [
+  {"file": "path/from/repo/root", "line": 12, "severity": "high|medium|low",
+   "category": "intent", "title": "one line, specific", "body": "what the intent asks, what the change does, fix",
+   "evidence": "exact code quoted from that line", "confidence": 0.0}
+]}"""
+
+PASSES["intent"] = (
+    "Check the change against the INTENT above: what it asks for that is missing, what the change does that the "
+    "INTENT does not ask for or rules out. Report each gap once."
+)
+
+# Passes that use their own system prompt, and passes that need the RELATED DOCS or INTENT block.
+PASS_SYSTEM = {"docs": DOCS_SYSTEM, "intent": INTENT_SYSTEM}
+NEEDS_RELATED = {"docs"}
+NEEDS_INTENT = {"intent"}
+
+# Tier presets (see the tiered review design). The docstrings pass and tier 3's test run are not built yet:
+# tier 2 = general + intent + contract + docs, tier 3 = the six PR passes + intent + docs.
 TIERS = {
     1: {"passes": ["docs"], "verify": False, "lint": False},
-    2: {"passes": ["general", "contract", "docs"], "verify": True, "lint": True},
-    3: {"passes": ["general", "security", "errors", "concurrency", "contract", "tests", "docs"],
+    2: {"passes": ["general", "intent", "contract", "docs"], "verify": True, "lint": True},
+    3: {"passes": ["general", "security", "errors", "concurrency", "contract", "tests", "intent", "docs"],
         "verify": True, "lint": True},
 }
 
@@ -135,8 +170,16 @@ For each finding decide:
 - "rejected": the claim is wrong, already handled in the code, pure style, or not tied to the code
 
 Read the cited line and its surroundings before deciding. Reject findings whose evidence does not
-match the file. Respond with ONLY a JSON object:
-{"verdicts": [{"id": 0, "verdict": "confirmed|plausible|rejected", "reason": "short"}]}"""
+match the file.
+
+The findings come from several passes that read the same change, so some report the same defect in different
+words. For each finding, set "duplicate_of" to the id of an EARLIER finding (lower id) that reports the same
+defect: the same root cause in the same code, so that one fix would close both. Otherwise use null.
+These are not duplicates: two different exceptions or inputs that break the same line; a missing test for a
+bug next to the bug itself; two separate problems in one function.
+
+Respond with ONLY a JSON object:
+{"verdicts": [{"id": 0, "verdict": "confirmed|plausible|rejected", "duplicate_of": null, "reason": "short"}]}"""
 
 JUDGE_SYSTEM = """You compare code review findings against a known defect.
 Given one KNOWN defect and a numbered list of CANDIDATE findings from the same file, decide which

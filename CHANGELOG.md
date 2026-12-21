@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Duplicate findings across passes are merged: the verify pass marks a finding that repeats an earlier one, and
+  the review shows one comment naming every pass that found it. Duplicates were the main noise in tier 3 runs.
+- Tier 2 and 3 run a new `intent` pass that checks the change against its linked issue, else the PR
+  description, else a plan file. With none of these it is skipped, and the review says whether it was worth
+  running and gives a description template. New `--intent-file` and `[intent] plan_files` in `.ammit.toml`.
 - README header and brand images in `docs/brand/` (header, social preview, avatar), from the Ushabti brand kit.
 - First public release, moved from a private repo: tiered `ammit dev` and `pr`, docs checks that need no
   model, `ammit watch` with launchd and systemd jobs, and the `ammit eval` harness with `labels.py`.
