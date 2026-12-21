@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 
 import docs_checks as D
+import intent as I
 import review_prompts as P
 
 SEVERITIES = ["low", "medium", "high", "critical"]
@@ -77,6 +78,7 @@ class Finding:
     confidence: float = 0.5
     passes: list[str] = dataclasses.field(default_factory=list)
     verdict: str = ""
+    duplicates: list[str] = dataclasses.field(default_factory=list)  # titles of findings merged into this one
 
 
 @dataclasses.dataclass
@@ -84,6 +86,7 @@ class Result:
     findings: list[Finding]
     stats: dict
     lint: str
+    notes: list[str] = dataclasses.field(default_factory=list)  # review-level remarks, such as a skipped pass
 
 
 # ----------------------------------------------------------------------------- shell
@@ -425,35 +428,69 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
     return kept
 
 
-def verify(cfg: Config, findings: list[Finding], diff: str, files: str) -> dict:
+def merge_duplicates(findings: list[Finding], links: dict[int, int]) -> list[Finding]:
+    """Fold each finding the verify pass marked `duplicate_of` an earlier one into that one. Only links to a lower
+    id count, so chains end and cannot loop. A finding is never folded into a rejected one."""
+    def root(i: int) -> int:
+        while i in links and 0 <= links[i] < i and findings[links[i]].verdict != "rejected":
+            i = links[i]
+        return i
+    gone: set[int] = set()
+    for i, f in enumerate(findings):
+        r = root(i)
+        if r == i or f.verdict == "rejected":
+            continue
+        k = findings[r]
+        k.passes = sorted(set(k.passes + f.passes))
+        k.confidence = max(k.confidence, f.confidence)
+        if SEVERITIES.index(f.severity) > SEVERITIES.index(k.severity):
+            k.severity = f.severity
+        if f.verdict == "confirmed":
+            k.verdict = "confirmed"
+        k.duplicates += [f.title] + f.duplicates
+        gone.add(i)
+    return [f for i, f in enumerate(findings) if i not in gone]
+
+
+def verify(cfg: Config, findings: list[Finding], diff: str, files: str) -> tuple[dict, dict[int, int]]:
+    """Ask the model to confirm or reject each finding and to mark duplicates. Returns (stats, id -> duplicate_of)."""
     listing = json.dumps([{"id": i, **{k: getattr(f, k) for k in ("file", "line", "title", "body", "evidence")}}
                           for i, f in enumerate(findings)], indent=1)
     user = f"FINDINGS\n{listing}\n\n=====\n\nUNIFIED DIFF\n{diff}\n\n=====\n\nFILES WITH LINE NUMBERS\n{files}"
     text, st = chat_retry(cfg, P.VERIFY_SYSTEM, user, "verify pass")
     obj = extract_json(text)
     verdicts = obj.get("verdicts", []) if isinstance(obj, dict) else []
-    for v in verdicts:
+    links: dict[int, int] = {}
+    for v in verdicts if isinstance(verdicts, list) else []:
         try:
-            findings[int(v["id"])].verdict = str(v.get("verdict", "")).lower()
-        except (KeyError, ValueError, IndexError, TypeError):
+            i = int(v["id"])
+            if not 0 <= i < len(findings):
+                continue
+            findings[i].verdict = str(v.get("verdict", "")).lower()
+            if v.get("duplicate_of") is not None:
+                links[i] = int(v["duplicate_of"])
+        except (KeyError, ValueError, TypeError, AttributeError):
             continue
     if not verdicts:
         log("verify pass returned no usable verdicts; keeping all findings")
-    return st
+    return st, links
 
 
-def review(root: Path, diff: str, cfg: Config, title: str = "", description: str = "") -> Result:
-    """Core pipeline. `root` must hold the NEW version of the changed files."""
+def review(root: Path, diff: str, cfg: Config, title: str = "", description: str = "",
+           intent: I.Intent | None = None) -> Result:
+    """Core pipeline. `root` must hold the NEW version of the changed files. `intent` feeds the intent pass,
+    which is skipped (with a note in the result) when it is None."""
     changed = parse_diff(diff)
     stats = {"passes": [], "seconds": 0.0, "prompt_tokens": 0, "completion_tokens": 0, "files": len(changed),
-             "served_models": [], "failed_passes": []}
+             "served_models": [], "failed_passes": [], "skipped_passes": []}
+    notes: list[str] = []
     if not changed:
         if cfg.docs_checks:  # a pure delete can still leave docs pointing at the removed files
             checked = [Finding(file=d.file, line=d.line, severity=d.severity, category="docs", title=d.title,
                                body=d.body, evidence=d.evidence, confidence=d.confidence, passes=["docs-check"])
                        for d in D.check_docs(root, diff)]
-            return Result(checked, stats, "")
-        return Result([], stats, "")
+            return Result(checked, stats, "", notes)
+        return Result([], stats, "", notes)
     lint = run_linters(root, list(changed), cfg.clippy) if cfg.lint else ""
     files = numbered_context(root, changed, cfg.max_context_chars)
     stats["tier"], stats["tier_reason"] = cfg.tier, cfg.tier_reason
@@ -475,6 +512,17 @@ def review(root: Path, diff: str, cfg: Config, title: str = "", description: str
         related = (f"DETERMINISTIC CHECKS (already reported; do not repeat)\n{checks}\n\n=====\n\n"
                    f"RELATED DOCS (excerpts of docs outside this change that mention the same names; "
                    f"format `<line>| <text>`)\n{related or '(none found)'}")
+    if any(p in P.NEEDS_INTENT for p in cfg.passes):
+        if intent:
+            stats["intent"] = {"source": intent.source, "ref": intent.ref, "text": intent.text}  # kept for training
+            log(f"intent from {intent.source}: {intent.ref}")
+        else:
+            code_lines = D.diff_facts(diff).code_lines
+            stats["intent"] = {"source": None, "worth_running": code_lines >= I.WORTH_LINES
+                               or len(changed) >= I.WORTH_FILES}
+            stats["skipped_passes"] += [p for p in cfg.passes if p in P.NEEDS_INTENT]
+            notes.append(I.missing_note(code_lines, len(changed)))
+            log("no linked issue, PR description or plan file; skipping the intent pass")
     diff_text = diff if len(diff) <= cfg.max_context_chars else diff[:cfg.max_context_chars] + "\n... (diff truncated) ..."
 
     def account(name: str, st: dict) -> None:
@@ -490,9 +538,11 @@ def review(root: Path, diff: str, cfg: Config, title: str = "", description: str
 
     found: list[Finding] = []
     for name in cfg.passes:
+        if name in stats["skipped_passes"]:
+            continue
         log(f"pass '{name}' ...")
         try:
-            extra = related if name in P.NEEDS_RELATED else ""
+            extra = related if name in P.NEEDS_RELATED else intent.block() if name in P.NEEDS_INTENT else ""
             text, st = chat_retry(cfg, P.PASS_SYSTEM.get(name, P.SYSTEM),
                                   P.user_prompt(P.PASSES[name], title, description, diff_text, files, lint, extra),
                                   f"pass '{name}'")
@@ -513,14 +563,18 @@ def review(root: Path, diff: str, cfg: Config, title: str = "", description: str
         log(f"pass '{name}': {len(got)} findings in {st['seconds']:.0f}s")
         found += got
 
-    if cfg.passes and len(stats["failed_passes"]) == len(cfg.passes):
+    if run_passes(cfg, stats) and len(stats["failed_passes"]) == len(run_passes(cfg, stats)):
         raise RuntimeError(f"every review pass failed; last error: {stats['failed_passes'][-1]['error']}")
     found = dedupe(found)
     if cfg.verify and found:
         log("verify pass ...")
         try:
-            account("verify", verify(cfg, found, diff_text, files))
-            found = [f for f in found if f.verdict != "rejected"]
+            st, links = verify(cfg, found, diff_text, files)
+            account("verify", st)
+            before = len(found)
+            found = [f for f in merge_duplicates(found, links) if f.verdict != "rejected"]
+            stats["duplicates_merged"] = sum(len(f.duplicates) for f in found)
+            log(f"verify: kept {len(found)} of {before} findings, {stats['duplicates_merged']} merged as duplicates")
         except EndpointError as e:
             log(f"verify pass FAILED, keeping all findings unverified: {e}")
             stats["failed_passes"].append({"name": "verify", "error": str(e)[:500]})
@@ -528,13 +582,20 @@ def review(root: Path, diff: str, cfg: Config, title: str = "", description: str
     floor = SEVERITIES.index(cfg.min_severity)
     found = [f for f in found if SEVERITIES.index(f.severity) >= floor and f.confidence >= cfg.min_confidence]
     found.sort(key=lambda f: (-SEVERITIES.index(f.severity), f.file, f.line))
-    return Result(found, stats, lint)
+    return Result(found, stats, lint, notes)
+
+
+def run_passes(cfg: Config, stats: dict) -> list[str]:
+    """The configured review passes minus those skipped for want of input (an intent pass with no intent)."""
+    return [p for p in cfg.passes if p not in stats.get("skipped_passes", [])]
 
 
 # ----------------------------------------------------------------------------- output
 
 def comment_body(f: Finding) -> str:
     tail = f" · verify: {f.verdict}" if f.verdict else ""
+    if f.duplicates:
+        tail += f" · {len(f.duplicates)} duplicate(s) merged"
     return (f"**[{f.severity}] {f.title}**\n\n{f.body}\n\n"
             f"<sub>{f.category} · confidence {f.confidence:.2f} · pass: {', '.join(f.passes)}{tail}</sub>")
 
@@ -557,7 +618,9 @@ def footer(cfg: Config, sha: str, stats: dict) -> str:
         label += f" (served by: {', '.join(odd)})"
     failed = [p["name"] for p in stats.get("failed_passes", [])]
     tier = f"tier {cfg.tier} · " if cfg.tier else ""
-    return (f"<sub>Automated local review · {tier}{label} · passes: {', '.join(cfg.passes)}"
+    skipped = stats.get("skipped_passes", [])
+    return (f"<sub>Automated local review · {tier}{label} · passes: {', '.join(run_passes(cfg, stats))}"
+            f"{' (skipped: ' + ', '.join(skipped) + ')' if skipped else ''}"
             f"{' + verify' if cfg.verify else ''}{' + docs checks' if cfg.docs_checks else ''}"
             f"{' · **failed: ' + ', '.join(failed) + '**' if failed else ''} · commit {sha[:10]} · {stats['seconds']:.0f}s"
             f"{f' · {tps:.0f} tok/s overall' if tps else ''}</sub>\n{MARKER} sha={sha} -->")
@@ -565,6 +628,8 @@ def footer(cfg: Config, sha: str, stats: dict) -> str:
 
 def report(res: Result, cfg: Config, sha: str, heading: str) -> str:
     lines = [f"# {heading}", ""]
+    for n in res.notes:
+        lines += [n, ""]
     if not res.findings:
         lines.append("No findings above the configured thresholds.")
     for f in res.findings:
@@ -589,8 +654,9 @@ def save(repo: Path, name: str, text: str, res: Result) -> Path:
 
 def too_incomplete(res, cfg) -> bool:
     """True when more than half of the review passes failed, so the result says little."""
-    failed = {p["name"] for p in res.stats.get("failed_passes", [])} & set(cfg.passes)
-    return len(failed) * 2 > len(cfg.passes)
+    ran = run_passes(cfg, res.stats)
+    failed = {p["name"] for p in res.stats.get("failed_passes", [])} & set(ran)
+    return len(failed) * 2 > len(ran)
 
 
 def post_review(repo: Path, pr: int, sha: str, res: Result, cfg: Config, force: bool) -> bool:
@@ -609,9 +675,9 @@ def post_review(repo: Path, pr: int, sha: str, res: Result, cfg: Config, force: 
         head = f"**Local review:** {len(res.findings)} finding(s)." if res.findings else "**Local review:** no findings."
         failed = [p["name"] for p in res.stats.get("failed_passes", [])]
         if failed:
-            head += (f" **Incomplete:** {len(failed)} of {len(cfg.passes) + int(cfg.verify)} passes failed "
-                     f"({', '.join(failed)}), so this is not a clean bill of health.")
-        parts = [head] + [f"`{f.file}:{f.line}`\n\n{comment_body(f)}" for f in extra]
+            head += (f" **Incomplete:** {len(failed)} of {len(run_passes(cfg, res.stats)) + int(cfg.verify)} "
+                     f"passes failed ({', '.join(failed)}), so this is not a clean bill of health.")
+        parts = [head] + res.notes + [f"`{f.file}:{f.line}`\n\n{comment_body(f)}" for f in extra]
         return "\n\n---\n\n".join(parts) + "\n\n" + footer(cfg, sha, res.stats)
 
     def send(comments: list[Finding], extra: list[Finding]) -> None:
@@ -671,7 +737,7 @@ def record_run(repo: Path, kind: str, sha: str, cfg: Config, res: Result, diff: 
         return
     here = Path(__file__).resolve().parent
     prompt_hash = __import__("hashlib").sha256(
-        b"".join((here / n).read_bytes() for n in ("review_prompts.py", "docs_checks.py") if (here / n).exists())
+        b"".join((here / n).read_bytes() for n in ("review_prompts.py", "docs_checks.py", "intent.py") if (here / n).exists())
     ).hexdigest()[:12]
     row = {
         "time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -723,6 +789,24 @@ def build_config(a: argparse.Namespace, default_passes: list[str], default_verif
     return cfg
 
 
+def find_intent(cfg: Config, a: argparse.Namespace, root: Path, diff: str, info: dict | None = None,
+                gh_root: Path | None = None) -> I.Intent | None:
+    """The intent for the intent pass, only when a pass needs it. --intent-file beats every other source."""
+    if not any(p in P.NEEDS_INTENT for p in cfg.passes):
+        return None
+    if getattr(a, "intent_file", None):
+        f = Path(a.intent_file)
+        try:
+            return I.Intent("plan", str(f), I._clip(f.read_text(encoding="utf-8", errors="replace")))
+        except OSError as e:
+            sys.exit(f"cannot read --intent-file: {e}")
+    section = D.load_config(root).get("intent")
+    globs = section.get("plan_files") if isinstance(section, dict) else None
+    if not isinstance(globs, list) or not globs:
+        globs = I.PLAN_GLOBS
+    return I.find(root, list(parse_diff(diff)), info, gh_root, [str(g) for g in globs])
+
+
 def cmd_dev(a: argparse.Namespace) -> None:
     repo = Path(run(["git", "rev-parse", "--show-toplevel"]).strip())
     cfg = build_config(a, P.DEV_PASSES, False)
@@ -733,7 +817,7 @@ def cmd_dev(a: argparse.Namespace) -> None:
         sys.exit(f"no changes against {base}")
     sha = run(["git", "rev-parse", "HEAD"], cwd=repo).strip()
     apply_tier(cfg, a, diff, repo)
-    res = review(repo, diff, cfg)
+    res = review(repo, diff, cfg, intent=find_intent(cfg, a, repo, diff))
     text = report(res, cfg, sha, f"Local review: working tree vs {base}")
     print(text)
     log(f"saved {save(repo, 'dev', text, res)}")
@@ -743,7 +827,7 @@ def cmd_dev(a: argparse.Namespace) -> None:
 def cmd_pr(a: argparse.Namespace) -> None:
     repo = Path(run(["git", "rev-parse", "--show-toplevel"]).strip())
     cfg = build_config(a, P.PR_PASSES, True)
-    fields = "number,title,body,headRefOid,url,labels"
+    fields = "number,title,body,headRefOid,url,labels,closingIssuesReferences"
     info = json.loads(run(["gh", "pr", "view", *([str(a.number)] if a.number else []), "--json", fields], cwd=repo))
     pr, sha = info["number"], info["headRefOid"]
     if a.expect_sha and sha != a.expect_sha:
@@ -757,7 +841,8 @@ def cmd_pr(a: argparse.Namespace) -> None:
 
     def go(root: Path) -> Result:
         apply_tier(cfg, a, diff, root, labels)
-        return review(root, diff, cfg, info["title"], info.get("body") or "")
+        return review(root, diff, cfg, info["title"], info.get("body") or "",
+                      find_intent(cfg, a, root, diff, info, gh_root=repo))
 
     if head == sha and not dirty:
         res = go(repo)
@@ -814,6 +899,8 @@ def main() -> None:
                         help="review depth: 1 docs (2-3 min), 2 standard (4-10 min), 3 deep (10+ min); auto picks "
                              "from the diff and an ammit:tN PR label. Omit for the old dev/pr defaults")
     common.add_argument("--no-wiki", dest="wiki", action="store_false", help="skip the repo's GitHub wiki")
+    common.add_argument("--intent-file", help="file stating what the change should do, for the intent pass "
+                        "(default: linked issue, then PR description, then a plan file)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("dev", parents=[common], help="review working tree vs base branch (never posts)")
     d.add_argument("--base", help="base ref (default: origin's default branch)")

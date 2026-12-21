@@ -85,7 +85,10 @@ ammit pr 42 --post  # publish as a COMMENT review
 ```
 
 Six passes (general, security, errors, concurrency, contract, tests) plus a verify pass that drops
-rejected findings. If your checkout is not exactly at the PR head, it reviews in a temporary worktree.
+rejected findings. Passes often report one defect in different words; verify also marks each finding that
+repeats an earlier one, and ammit folds the two into one comment that lists every pass that found it
+(`pass: errors, general · 1 duplicate(s) merged`). Without verify, only findings on nearly the same line with
+similar wording are merged. If your checkout is not exactly at the PR head, it reviews in a temporary worktree.
 Findings on lines inside the diff become inline comments; the rest go in the review body.
 A hidden marker with the commit SHA prevents double-posting the same commit (`--force` overrides).
 
@@ -101,8 +104,8 @@ behave as above.
 | Tier | Budget (estimate) | Runs |
 | --- | --- | --- |
 | 1 docs | 2 to 3 min | docs checks (scripts) + one `docs` model pass, no verify, no linters |
-| 2 standard | 4 to 10 min | docs checks + linters + `general`, `contract`, `docs` + verify (interim until `intent` and `docstrings` exist) |
-| 3 deep | 10 min and up | docs checks + linters + the six PR passes + `docs` + verify (test runs not built yet) |
+| 2 standard | 4 to 10 min | docs checks + linters + `general`, `intent`, `contract`, `docs` + verify (`docstrings` not built yet) |
+| 3 deep | 10 min and up | docs checks + linters + the six PR passes + `intent` + `docs` + verify (test runs not built yet) |
 
 ```bash
 ammit pr 42 --tier auto --post   # tier from the diff, or an ammit:t1/t2/t3 PR label
@@ -113,6 +116,15 @@ ammit dev --tier 1               # docs check of the working tree
 differ only in version numbers. It picks tier 3 for paths in `tier3_paths` or more than 400 changed code lines,
 and tier 2 otherwise. A `ammit:tN` label on the PR wins over the diff. `--passes`, `--verify` and
 `--no-lint` still override a tier.
+
+The `intent` pass checks the change against what it was meant to do: requirements it misses, behaviour that
+contradicts them, and changes nobody asked for. It reads the first of these that exists: the linked issue
+(GitHub's closing references, or `Closes #12` / `Fixes owner/repo#12` in the description), the PR description
+(40 characters or more once template comments are removed), then a plan file the description names or the change
+touches (`PLAN.md`, `plans/*.md`, `docs/plans/*.md`, `*.plan.md`; set your own with `plan_files`).
+`--intent-file PATH` overrides all three, which is how `dev` gets one. With none, the pass is skipped and the
+review says whether it would have been worth running for a change that size, with a description template to
+paste into the PR.
 
 The docs checks (`docs_checks.py`) need no model and report facts: links and `#anchors` on added lines that do
 not resolve, repo paths in code spans that do not exist, docs that still link to deleted or renamed files, docs
@@ -129,11 +141,13 @@ tier3_paths = ["src/auth/**", "deploy/helm/**"]
 tier3_lines = 400
 [docs]
 changelog = false   # this repo keeps no CHANGELOG
+[intent]
+plan_files = ["notes/*.md"]   # where plan files live, if not the defaults
 ```
 
 Every run, posted or not, appends one JSON line to `~/.local/share/ammit/runs.jsonl` (tier, model, prompt
 hash, stats, findings and the diff) to build a dataset for later training. `REVIEW_DATASET=<path>` moves it;
-`REVIEW_DATASET=off` turns it off. Tests: `python -m unittest test_local_review test_docs_checks test_watch`.
+`REVIEW_DATASET=off` turns it off. Tests: `python -m unittest test_local_review test_docs_checks test_watch test_intent`.
 
 ## Watching for new PRs (`ammit watch`)
 
@@ -233,7 +247,7 @@ comments and code; this repo's `.gitignore` keeps them out, and you should do th
 ## Development
 
 ```bash
-python -m unittest test_local_review test_docs_checks test_watch
+python -m unittest test_local_review test_docs_checks test_watch test_intent
 ```
 
 CI runs the same tests on Python 3.10 and 3.13.

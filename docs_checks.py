@@ -161,6 +161,8 @@ def load_config(root: Path) -> dict:
         command = "uv run pytest -q"                       # used by tier 3 (not built yet)
         [docs]
         changelog = false                                  # turn off the CHANGELOG checks for this repo
+        [intent]
+        plan_files = ["PLAN.md", "docs/plans/*.md"]        # plan files for the intent pass (intent.py)
     """
     p = root / ".ammit.toml"
     if not p.is_file():
