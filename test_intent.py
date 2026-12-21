@@ -41,6 +41,14 @@ class Sources(unittest.TestCase):
         body = "<!-- Describe your change here. What does it do and why? Link the issue it closes. -->"
         self.assertIsNone(I.find(Path("."), [], {"title": "t", "body": body}))
 
+    def test_plan_file_named_only_in_a_template_comment_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "PLAN.md").write_text("# Plan\nsomething else\n")
+            body = "<!-- Template: see PLAN.md before describing your change -->"
+            self.assertIsNone(I.find(root, ["app.py"], {"title": "t", "body": body}))
+            self.assertEqual(I.find(root, ["app.py"], {"title": "t", "body": "see PLAN.md"}).ref, "PLAN.md")
+
     def test_plan_file_stays_inside_the_repo(self):
         with tempfile.TemporaryDirectory() as d:
             outer = Path(d)

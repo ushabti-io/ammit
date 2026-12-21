@@ -126,7 +126,7 @@ def find(root: Path, changed: list[str], info: dict | None = None, gh_root: Path
     body = strip_template(info.get("body") or "")
     if len(body) >= MIN_DESCRIPTION_CHARS:
         return Intent("description", "PR description", _clip(f"{info.get('title', '')}\n\n{body}"))
-    return plan_file(root, changed, info.get("body") or "", globs or PLAN_GLOBS)
+    return plan_file(root, changed, body, globs or PLAN_GLOBS)  # body has template comments removed
 
 
 def missing_note(code_lines: int, files: int) -> str:
